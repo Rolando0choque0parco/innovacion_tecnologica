@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gas Cerca | Huamanga</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6f4;color:#123947;font:16px/1.45 system-ui,sans-serif}
+header{background:#103845;color:white}
+main,nav{width:min(1060px,92%);margin:auto}
+nav,.row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+nav{padding:18px 0}strong{font-size:25px;letter-spacing:-1px}em{font-style:normal;color:#ffb66e}
+button,select,input{font:inherit;padding:12px 15px;border-radius:11px;border:1px solid #bfd2ce;background:white;color:inherit;max-width:100%}
+button{cursor:pointer;font-weight:650;border:none;background:#006b5e;color:white}
+button:hover{filter:brightness(.93)}button:disabled{opacity:.45;cursor:default}
+nav button{background:#245362;font-size:14px}
+main{padding:24px 0}#tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:26px}
+#tabs button{background:transparent;color:#325361;padding:10px 14px}
+#tabs .active{background:#103845;color:white}
+h1{font-size:clamp(28px,4vw,40px);letter-spacing:-1.3px;line-height:1.16;margin:7px 0 20px}
+h2{font-size:20px;margin:0 0 12px}p{margin:8px 0 16px}
+.grid{display:grid;grid-template-columns:1fr 1.24fr;gap:20px;align-items:start}
+article{background:white;border-radius:20px;padding:22px;border:1px solid #dce7e4;margin-bottom:14px}
+label,small{display:block;color:#48646d;font-size:14px}
+input,select{width:100%;margin:5px 0 14px;color:#103845;background:#f8fbfa}
+article button{width:100%;margin-top:10px}
+.soft{background:#e4efed;color:#13544e}.warn{background:#ffebde;color:#903c18}
+.tag{color:#006b5e;font-size:13px;font-weight:750;letter-spacing:.8px}
+.dark{background:#103845;color:white}.dark small{color:#cce5de}
+.offer{border-top:1px solid #dfe8e5;padding:14px 0}
+.price{font-size:25px;font-weight:750}
+.pill{font-size:13px;padding:5px 9px;color:#006356;background:#dff4ea;border-radius:7px;font-weight:bold}
+#note{color:#803708;background:#ffefd9;border-radius:10px;margin:10px 0}
+#note:not(:empty){padding:12px}
+svg{width:100%;display:block;margin:14px 0;border-radius:14px}
+footer{font-size:13px;color:#49616c;margin:18px 0}
+@media(max-width:700px){.grid{grid-template-columns:1fr}#tabs button{padding:8px;font-size:14px}article{padding:16px}}
+
+#map{height:285px;background:#dceee9;border-radius:14px;margin:12px 0;isolation:isolate}
+#map svg{margin:0;max-height:none;border-radius:0}
+#map .maplibregl-ctrl button{margin:0;padding:0;width:29px;border-radius:0}
+#map .maplibregl-ctrl-attrib-button{width:24px;height:24px;margin:0;padding:0}
+#gpsNote{margin:10px 0;overflow-wrap:anywhere}
+.maplink{display:inline-block;color:#006b5e;font-weight:650;margin:10px 0}
+.pinpoint{background:#e9661d;border:4px solid white;border-radius:100%;box-shadow:0 2px 7px #12394780}
+[hidden]{display:none!important}
+</style>
+<header><nav><strong>Gas<em>Cerca</em></strong><span>Huamanga · Demo</span><button onclick="resetDemo()">Reiniciar</button></nav></header>
+<main><div id="tabs"></div><div id="note" role="status"></div><section id="screen"></section>
+<footer>Simulación académica en una pantalla · Ubicación de entrega real si das permiso · Recorrido, precios y pagos simulados. Usa datos ficticios. Al recargar se reinicia la demo.</footer></main>
+<script>
+const $=id=>document.getElementById(id)
+const roles=['Cliente','Empresa','Repartidor','Administrador']
+const escapeText=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+let shops,order,role,current,events,application
+let point=null,map=null,marker=null,loadingMap=null,requestId=0
+let lookup=null,delay=null
+function stopLookup(){
+ clearTimeout(delay)
+ lookup?.abort()
+ lookup=null
+}
+function clearMap(){
+ stopLookup()
+ requestId++
+ if(map)map.remove()
+ map=marker=null
+}
+let orders=[]
+function activeTrip(d){
+ return orders.find(o=>o.driver===d&&['Confirmado','En camino'].includes(o.status))
+}
+function selectOrder(id,profile){
+ order=orders.find(o=>o.id===id)
+ current=shops.indexOf(order.shop)
+ show(profile)
+}
+function queue(list,profile){
+ if(!list.length)return ''
+ return '<article><h2>'+['Pedidos de clientes','Pedidos del local','Viajes asignados','Todos los pedidos'][profile]+'</h2>'+list.map(o=>
+ '<div class="offer"><div class="row"><b>#'+o.id+' · '+o.customer+'</b><span class="pill">'+o.status+'</span></div><small>Local '+o.shop.name+' · '+o.method+' · '+(o.driver?o.driver.name:'Sin asignar')+' · '+o.zone+'</small>'+
+ (o===order?'<b>Pedido seleccionado</b>':btn('Ver pedido #'+o.id,'selectOrder('+o.id+','+profile+')','soft'))+'</div>').join('')+'</article>'
+}
+function reserve(shop,method,customer){
+ Object.assign(order,{id:orders.length+1,customer,shop,method,status:'Reservado',pin:String(Math.floor(1000+Math.random()*9000)),step:0})
+ orders.push(order)
+}
+function sampleOrders(){
+ current=1
+ for(const [name,payment,street,brand] of [['Elena','Yape','Jr. Ejemplo 101','Solgas'],['Luis','Plin','Calle Demo 202','Limagas'],['Rosa','Mercado Pago','Pasaje Prueba 303','Llamagas']]){
+ order={zone:'San Juan Bautista',brand,address:street}
+ reserve(shops[1],payment,name)
+ }
+ order=orders[orders.length-3]
+ show(1,'Tres reservas nuevas para el local B. Elige un pedido y asígnalo a un repartidor libre.')
+}
+function crew(names){
+ return names.map(([name,status])=>({name,status}))
+}
+function free(s){return s.team.filter(d=>d.status==='Libre')}
+function roster(s){
+ return `<article><div class="row"><h2>Repartidores del local</h2><span class="pill">${free(s).length} de ${s.team.length} libres</span></div>
+ ${s.team.map((d,i)=>`<div class="offer"><div class="row"><b>${d.name}</b><span class="pill">${d.status}</span></div>
+ ${activeTrip(d)?'<small>Pedido #'+activeTrip(d).id+' · '+activeTrip(d).customer+'</small>':btn(d.status==='Libre'?'Poner en pausa':d.status==='En reparto'?'Finalizar viaje de ejemplo':'Marcar libre','toggleDriver('+i+')','soft')}</div>`).join('')}
+ <details><summary>Agregar repartidor</summary><form onsubmit="addDriver(event)"><input required id="newDriver" maxlength="32" placeholder="Nombre de ejemplo"><button>Agregar al local</button></form></details></article>`
+}
+function addDriver(e){
+ e.preventDefault()
+ const name=escapeText($('newDriver').value.trim())
+ if(!name||shops[current].team.some(d=>d.name.toLowerCase()===name.toLowerCase())){
+ $('note').textContent='Escribe un nombre distinto para este local.'
+ return
+ }
+ shops[current].team.push({name,status:'Libre'})
+ show(1,'Repartidor incorporado al local.')
+}
+function toggleDriver(i){
+ const d=shops[current].team[i]
+ if(activeTrip(d))return
+ d.status=d.status==='Libre'?'En pausa':'Libre'
+ show(1)
+}
+function assignment(s){
+ const available=free(s)
+ if(!available.length)return '<p>Sin repartidores libres. Espera que termine un viaje o activa un repartidor antes de confirmar.</p>'
+ return '<label>Asignar repartidor disponible<select id="assigned">'+available.map(d=>'<option value="'+s.team.indexOf(d)+'">'+d.name+' · Libre</option>').join('')+'</select></label>'+(mp()?btn('Confirmar con comisión integrada','accept()'):s.balance?btn('Confirmar y pagar S/ 1 para ver dirección','accept()'):'<p>Saldo insuficiente. Recarga para confirmar.</p>')
+}
+function resetDemo(){
+ orders=[]
+ point=null
+ shops=[['A','600 m',52,'30 a 40','Más cercana'],['B','1,4 km',53,'10 a 15','Más rápida'],['C','2 km',50,'20 a 25','Menor precio']].map(([name,distance,price,time,label])=>({name,distance,price,time,label,balance:2}))
+ shops[0].team=crew([['Ana','Libre'],['Jorge','En reparto']])
+ shops[1].team=crew([['Diego','Libre'],['Lucía','Libre'],['Raúl','En reparto'],['María','En pausa']])
+ shops[2].team=crew([['José','En reparto'],['Sofía','En pausa']])
+ current=1
+ events=[]
+ application=null
+ order=null
+ show(0)
+}
+function show(i,msg=''){
+ if(order)point=null
+ clearMap()
+ role=i
+ $('note').textContent=msg
+ $('tabs').innerHTML=roles.map((r,j)=>'<button class="'+(j===role?'active':'')+'" onclick="show('+j+')">'+r+'</button>').join('')
+ if(role===1&&order?.shop!==shops[current])order=orders.find(o=>o.shop===shops[current]&&o.status==='Reservado')||orders.find(o=>o.shop===shops[current])||null
+ const banner=!orders.length&&[0,1].includes(role)?'<article class="row"><b>Prueba rápida · 3 clientes y 2 repartidores libres</b>'+btn('Simular 3 pedidos en el local B','sampleOrders()','soft')+'</article>':''
+ const selector=role===0&&orders.length?'<details><summary>Cambiar de cliente de prueba ('+orders.length+')</summary>'+queue(orders,0)+'</details>'+ (order?.shop?btn('Solicitar como otro cliente','newOrder()','soft'):''):''
+ $('screen').innerHTML=banner+selector+[client,company,driver,admin][role]()
+ window.scrollTo(0,0)
+}
+function btn(label,action,style=''){
+ return '<button class="'+style+'" onclick="'+action+'">'+label+'</button>'
+}
+function route(step){
+ const points=[[42,164],[136,164],[136,88],[310,88],[310,38],[426,38]]
+ const road=points.map(p=>p.join(',')).join(' ')
+ return `<svg viewBox="0 0 480 215" role="img" aria-label="Ruta simulada del local a la casa"><defs><pattern id="block" width="76" height="62" patternUnits="userSpaceOnUse"><rect width="76" height="62" fill="#fcf9ed"/><rect x="5" y="5" width="66" height="52" rx="8" fill="#cce6da"/></pattern></defs><rect width="480" height="215" fill="url(#block)"/><polyline points="${road}" stroke="white" stroke-width="21" fill="none"/><polyline points="${road}" stroke="#007a68" stroke-width="7" fill="none"/><g fill="#103845" font-size="17" font-weight="bold"><text x="19" y="137">Local</text><text x="395" y="79">Casa</text></g><circle cx="426" cy="38" r="10" fill="#103845"/><circle cx="${points[step][0]}" cy="${points[step][1]}" r="14" stroke="white" stroke-width="4" fill="#f47c28"/></svg>`
+}
+function client(){
+ if(!order)return `<div class="tag">CANJE DE GLP · 10 KG</div><h1>¿Dónde necesitas el gas?</h1>
+ <form class="grid" onsubmit="requestOrder(event)">
+ <article><h2>Punto de entrega</h2>
+ <small>Arrastra el pin o toca una calle. Para buscar la dirección se comparte el punto con Photon. El mapa usa OpenFreeMap.</small>
+ <button type="button" id="locate" onclick="locate()">◎ Usar mi ubicación actual</button>
+ <button type="button" class="soft" onclick="openMap()">Abrir mapa de entrega</button>
+ <div id="map" hidden></div>
+<small role="status" id="gpsNote">También puedes escribir tu dirección directamente.</small>
+ <a id="maps" class="maplink" target="_blank" rel="noreferrer" hidden>Ver punto en Google Maps ↗</a>
+ <button type="button" id="remove" hidden class="soft" onclick="manual()">Quitar ubicación y escribir dirección</button>
+ </article>
+ <article><h2>Datos del canje</h2>
+ <label>Zona de reparto<select id="zone"><option>San Juan Bautista</option><option>Centro de Huamanga</option><option>Otro sector de Huamanga</option></select></label>
+ <label>Marca de tu balón vacío<input id="brand" list="brands" required maxlength="40" placeholder="Busca o escribe una marca"></label>
+ <datalist id="brands"><option value="Solgas"><option value="Llamagas"><option value="Limagas"><option value="Zeta Gas"><option value="Primax Gas"></datalist>
+ <label>Dirección de entrega · editable<input id="address" maxlength="100" placeholder="Se completa al ubicar el pin"></label>
+ <small>Revisa la calle y añade el número de puerta si falta. Confirma la zona y la marca para el canje. Los locales y las ofertas son de ejemplo.</small>
+ <button>Comparar ofertas</button></article></form>`
+ if(order.status==='Ofertas')return `<h1>Elige la oferta que te conviene</h1><div class="grid"><article><h2>¿Cómo quieres pagar?</h2><select id="method"><option>Yape</option><option>Plin</option><option>Efectivo</option><option>Mercado Pago</option></select><small>Yape, Plin y efectivo se pagan al negocio al recibir. Mercado Pago simula un pago anticipado.</small><p>${order.zone} · ${order.brand} · 10 kg</p>${btn('Volver a solicitar','newOrder()','soft')}</article><article><h2>Ofertas con reparto incluido</h2>${shops.map((s,i)=>`<div class="offer"><div class="row"><b>Local ${s.name} · ${s.distance}</b><span class="price">S/ ${s.price}</span></div><div class="row">${s.time} min <span class="pill">${s.label}</span></div><small>${free(s).length?'Repartidores libres: '+free(s).length+' de '+s.team.length:'Sin repartidores libres · Temporalmente sin reparto'}</small>${free(s).length?btn('Elegir '+s.name,'choose('+i+')'):''}</div>`).join('')}</article></div>`
+ let body=''
+ if(order.status==='Reservado')body='La dirección sigue oculta para el local.'+btn('Ver como empresa','show(1)')
+ if(['Confirmado','En camino'].includes(order.status))body=(order.status==='En camino'?route(order.step)+'<small>GPS simulado · Tramo '+order.step+' de 5</small>':'El mapa se activa al iniciar el reparto.')+'<p>Código del cliente al recibir</p><strong>'+order.pin+'</strong>'+btn('Ver como repartidor','show(2)')
+ if(order.status==='En revisión'&&!order.report)body='¿Recibiste el balón?'+btn('Sí, recibí el balón','report(true)')+btn('No lo recibí','report(false)','soft')
+ if(order.status==='En revisión'&&order.report)body='Respuesta registrada. '+btn('Revisar como administrador','show(3)')
+ if(closed())body+=btn('Nuevo pedido','newOrder()')
+ return summary()+ '<article>'+body+cancelButton()+'</article>'
+}
+function google(q){return 'https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(q)}
+function manual(){
+ clearMap()
+ point=null
+ $('map').hidden=$('maps').hidden=$('remove').hidden=true
+ $('gpsNote').textContent='Escribe tu dirección para continuar.'
+ $('locate').disabled=false
+ $('address').value=''
+ $('address').focus()
+}
+function place(lat,lon,source){
+ point=[lat.toFixed(6),lon.toFixed(6)]
+ $('gpsNote').textContent=source+' · '+point.join(', ')
+ $('maps').hidden=$('remove').hidden=false
+ $('maps').href=google(point.join(','))
+ if(marker)marker.setLngLat([lon,lat])
+ stopLookup()
+ $('address').value=''
+ $('gpsNote').textContent=source+' · Buscando dirección…'
+ const task=new AbortController()
+ lookup=task
+ delay=setTimeout(async()=>{
+  try{
+   const query=new URLSearchParams({lat:point[0],lon:point[1],limit:5,radius:0.15})
+   const result=await fetch('https://photon.komoot.io/reverse?'+query,{signal:task.signal})
+   if(!result.ok)throw Error()
+   const {features}=await result.json()
+   if(task!==lookup)return
+   const props=features.map(f=>f.properties)
+   const f=props.find(x=>x.street)||props.find(x=>x.name)
+   if(!f)throw Error()
+   const street=f.street||f.name
+   const address=[street,f.housenumber].filter(Boolean).join(' ')
+   $('address').value=[...new Set([address,f.district,f.city].filter(Boolean))].join(', ').slice(0,100)
+   $('gpsNote').textContent=source+' · '+$('address').value+' · © OpenStreetMap'
+  }catch{
+   if(task===lookup)$('gpsNote').textContent='Punto guardado. No se encontró la calle. Escribe una referencia.'
+  }
+ },650)
+}
+function loadMap(){
+ if(window.maplibregl)return Promise.resolve()
+ if(!loadingMap)loadingMap=new Promise((resolve,reject)=>{
+ const base='https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl'
+ const css=document.createElement('link')
+ css.rel='stylesheet'
+ css.href=base+'.css'
+ document.head.appendChild(css)
+ const js=document.createElement('script')
+ js.src=base+'.js'
+ js.onload=resolve
+ js.onerror=reject
+ document.head.appendChild(js)
+ })
+ return loadingMap
+}
+async function openMap(){
+ const id=++requestId
+ $('locate').disabled=false
+ $('map').hidden=false
+ const center=point?point.map(Number).reverse():[-74.225,-13.16]
+ if(map){map.jumpTo({center,zoom:17});return}
+ $('map').textContent='Cargando mapa…'
+ try{
+ await loadMap()
+ if(id!==requestId)return
+ $('map').textContent=''
+ const view=new maplibregl.Map({container:'map',style:'https://tiles.openfreemap.org/styles/liberty',center,zoom:point?17:15})
+ map=view
+ view.addControl(new maplibregl.NavigationControl({showCompass:false}))
+ marker=new maplibregl.Marker({draggable:true,color:'#eb651d'}).setLngLat(center).addTo(view)
+ marker.on('dragstart',stopLookup)
+ marker.on('dragend',()=>{
+ const pos=marker.getLngLat()
+ place(pos.lat,pos.lng,'Pin ajustado')
+ })
+ view.on('click',e=>place(e.lngLat.lat,e.lngLat.lng,'Punto elegido'))
+ view.on('error',()=>{
+ if(map===view&&!view.isStyleLoaded())$('gpsNote').textContent='Problema de conexión al mapa. Puedes escribir la dirección.'
+ })
+ if(!point)$('gpsNote').textContent='Mueve el pin inicial de Ayacucho para seleccionar el destino.'
+ }catch{
+ loadingMap=null
+ if(id===requestId)$('map').textContent='No se pudo abrir el mapa. Comprueba internet y la aceleración gráfica del navegador.'
+ }
+}
+function locate(){
+ const id=++requestId
+ function fail(){
+ if(id!==requestId)return
+ $('locate').disabled=false
+ $('gpsNote').textContent='No se pudo obtener el GPS. Revisa los permisos o elige un punto manualmente.'+(point?' Se conserva tu selección anterior.':'')
+ }
+ if(!navigator.geolocation||!window.isSecureContext)return fail()
+ $('locate').disabled=true
+ $('gpsNote').textContent='Buscando tu ubicación…'
+ navigator.geolocation.getCurrentPosition(pos=>{
+ if(id!==requestId)return
+ place(pos.coords.latitude,pos.coords.longitude,'GPS · Precisión aproximada '+Math.round(pos.coords.accuracy)+' m')
+ openMap()
+ },fail,{enableHighAccuracy:true,timeout:12000,maximumAge:0})
+}
+function destination(){
+ const q=order.coords||[order.address,order.zone,'Ayacucho, Perú'].join(', ')
+ return order.address+'<br><a class="maplink" target="_blank" rel="noreferrer" href="'+google(q)+'">Abrir destino en Google Maps ↗</a>'
+}
+document.addEventListener('input',e=>{
+ if(e.target.id==='address'){
+ stopLookup()
+ if(point)$('gpsNote').textContent='Punto guardado con dirección editada.'
+ }
+})
+function requestOrder(e){
+ e.preventDefault()
+ if(!$('brand').value.trim()||(!point&&!$('address').value.trim())){
+ $('note').textContent='Indica la marca y selecciona tu ubicación o escribe una dirección.'
+ return
+ }
+ order={zone:$('zone').value,brand:escapeText($('brand').value.trim()),coords:point?.join(','),address:escapeText($('address').value.trim()||'Punto marcado en el mapa'),status:'Ofertas'}
+ show(0)
+}
+function newOrder(){order=null;point=null;show(0)}
+function choose(i){
+ if(!free(shops[i]).length)return show(0,'Este local no tiene repartidores libres.')
+ current=i
+ reserve(shops[i],$('method').value,'Cliente '+(orders.length+1))
+ show(0)
+}
+function mp(){return order.method==='Mercado Pago'}
+function closed(){return ['Cancelado','Entregado','Resuelto'].includes(order.status)}
+function summary(){
+ return `<article><div class="row"><span class="pill">#${order.id} · ${order.customer} · ${order.status}</span><strong>S/ ${order.shop.price}</strong></div><h2>Local ${order.shop.name} · ${order.shop.time} min</h2>${order.zone} · ${order.brand} · 10 kg ${order.driver?'<p>Repartidor: <b>'+order.driver.name+'</b> · '+(['Confirmado','En camino'].includes(order.status)?order.driver.status:'Viaje cerrado')+'</p>':''}<p>Pago: ${order.method} · ${order.pay|| (mp()?'Autorización simulada':'Al recibir')}</p><small>${order.charge||'Sin comisión cobrada'}</small>${order.by?'<p>Canceló: '+order.by+' · Entrega reportada: '+(order.report||'Pendiente')+'</p>':''}</article>`
+}
+function cancelButton(){
+ return !closed()&&order.status!=='En revisión'?btn('Cancelar pedido','cancelOrder()','warn'):''
+}
+function company(){
+ const s=shops[current]
+ const localOrders=orders.filter(o=>o.shop===s)
+ const pending=localOrders.filter(o=>o.status==='Reservado')
+ const busy=localOrders.filter(o=>['Confirmado','En camino'].includes(o.status))
+ let actions='<article><h2>'+pending.length+' en espera · '+busy.length+' asignados</h2>'+free(s).length+' repartidores libres</article>'+queue(localOrders,1)
+ if(order?.shop===s){
+ actions+=summary()
+ if(order.status==='Reservado')actions+='<article>Dirección oculta hasta confirmar.'+assignment(s)+cancelButton()+'</article>'
+ if(['Confirmado','En camino'].includes(order.status))actions+='<article><h2>'+destination()+'</h2>Repartidor asignado: '+order.driver.name+'.'+btn('Abrir vista del repartidor','show(2)')+cancelButton()+'</article>'
+ }else actions+='<article>Sin reservas para este local.</article>'
+ return `<h1>Panel de empresa</h1><div class="grid"><div><article><label>Distribuidora<select onchange="current=Number(this.value);show(1)">${shops.map((x,i)=>'<option value="'+i+'" '+(i===current?'selected':'')+'>Local '+x.name+'</option>').join('')}</select></label><small>Saldo prepago de prueba</small><strong>S/ ${s.balance}</strong>${btn('Recargar S/ 5 de prueba','recharge()','soft')}</article>${roster(s)}${joinForm()}</div><div>${actions}</div></div>`
+}
+function joinForm(){
+ if(application)return '<article>'+application.name+' · '+application.status+'</article>'
+ return '<article><details><summary>Afiliar mi distribuidora</summary><form onsubmit="join(event)"><input id="business" required maxlength="32" placeholder="Nombre ficticio"><input id="ruc" required pattern="[0-9]{11}" placeholder="RUC ficticio de 11 dígitos"><input id="reg" required placeholder="Registro de ejemplo"><button>Solicitar afiliación</button></form></details></article>'
+}
+function join(e){
+ e.preventDefault()
+ application={name:escapeText($('business').value),ruc:$('ruc').value,reg:escapeText($('reg').value),status:'Pendiente'}
+ show(3)
+}
+function approve(){
+ if(application.status!=='Pendiente')return
+ application.status='Aprobada'
+ shops.push({name:application.name,balance:0,time:'15 a 20',distance:'1 km',price:51,label:'Nuevo local',team:[]})
+ current=shops.length-1
+ show(1,'Local aprobado. Aparecerá con una oferta de ejemplo de S/ 51.')
+}
+function recharge(){
+ shops[current].balance+=5
+ events.unshift(shops[current].name+' · Recarga +S/ 5')
+ show(1)
+}
+function accept(){
+ const s=order.shop
+ if(s!==shops[current]||order.status!=='Reservado'||(!mp()&&s.balance<1))return
+ const d=s.team[Number($('assigned')?.value)]
+ if(!d||activeTrip(d)||d.status!=='Libre')return show(1,'Selecciona un repartidor libre.')
+ order.driver=d
+ d.status='Asignado'
+ events.unshift(s.name+' · #'+order.id+' asignado a '+d.name)
+ if(!mp())s.balance--
+ order.status='Confirmado'
+ order.charge=mp()?'S/ 1 separado en Mercado Pago':'S/ 1 descontado del saldo'
+ events.unshift(s.name+' · '+order.charge)
+ show(1,'Pedido confirmado. Ya puedes consultar la dirección.')
+}
+function depart(){
+ if(order?.status!=='Confirmado'||!order.driver)return
+ order.driver.status='En reparto'
+ order.status='En camino'
+ show(2)
+}
+function releaseDriver(){
+ if(order.driver){
+ order.driver.status='Libre'
+ events.unshift(order.shop.name+' · '+order.driver.name+' vuelve a estar libre')
+ }
+}
+function driver(){
+ const trips=orders.filter(o=>o.driver&&['Confirmado','En camino'].includes(o.status))
+ if(trips.length&&!trips.includes(order))order=trips[0]
+ return queue(trips,2)+driverDetail()
+}
+function driverDetail(){
+ if(!order?.driver)return '<h1>Repartidores por local</h1>'+shops.map(s=>'<article><h2>Local '+s.name+'</h2>'+s.team.map(d=>'<p class="row">'+d.name+'<b>'+d.status+'</b></p>').join('')+'<small>Esperando asignación de la empresa.</small></article>').join('')
+ let body='Esperando confirmación de la empresa.'
+ if(order.status==='Confirmado')body=destination()+btn('Iniciar reparto','depart()')
+ if(order.status==='En camino')body=destination()+route(order.step)+(order.step<5?btn('Avanzar recorrido','order.step++;show(2)'):`<form onsubmit="finish(event)"><p>${mp()?'Pago anticipado de prueba':'Verifica el pago de S/ '+order.shop.price+' por '+order.method+' antes de cerrar.'}</p><label>Código del cliente<input id="pin" required maxlength="4" inputmode="numeric"></label><button>Confirmar entrega</button></form>`)+btn('Consultar vista del cliente','show(0)','soft')
+ if(closed()||order.status==='En revisión')body='Seguimiento finalizado.'
+ return '<h1>Repartidor · Local '+order.shop.name+'</h1>'+summary()+'<article>'+body+(order.status==='Reservado'?'':cancelButton())+'</article>'
+}
+function finish(e){
+ e.preventDefault()
+ if(order.status!=='En camino'||order.step!==5)return
+ if($('pin').value!==order.pin){$('note').textContent='Código incorrecto. Revisa la vista del cliente.';return}
+ releaseDriver()
+ order.status='Entregado'
+ order.pay='Confirmado en demo'
+ events.unshift(order.shop.name+' · Entrega completada por S/ '+order.shop.price)
+ show(3,'Entrega cerrada. Comisión de Gas Cerca: S/ 1.')
+}
+function cancelOrder(){
+ if(closed()||order.status==='En revisión')return
+ releaseDriver()
+ order.by=roles[role]
+ order.status=order.charge?'En revisión':'Cancelado'
+ if(!order.charge&&mp())order.pay='Autorización anulada'
+ show(0,order.charge?'El cargo se conserva mientras se revisa la cancelación.':'Cancelado sin comisión.')
+}
+function report(value){order.report=value?'Sí':'No';show(3)}
+function resolveCase(refund){
+ if(order.status!=='En revisión')return
+ if(refund){
+ if(!mp())order.shop.balance++
+ else order.pay='Pago revertido en demo'
+ order.charge='Comisión devuelta'
+ }
+ order.status='Resuelto'
+ events.unshift(order.shop.name+' · '+order.charge+' tras revisión')
+ show(3)
+}
+function admin(){
+ let review=''
+ if(order?.status==='En revisión')review=btn('Mantener comisión','resolveCase(false)')+btn('Devolver comisión','resolveCase(true)','soft')
+ return `<h1>Administración</h1>${queue(orders,3)}<div class="grid"><div><article><h2>Disponibilidad y saldo</h2>${shops.map(s=>'<p class="row">'+s.name+' · '+free(s).length+' de '+s.team.length+' libres<b>S/ '+s.balance+'</b></p>').join('')}</article><article><h2>Afiliaciones</h2>${application?application.name+' · '+application.ruc+' · '+application.reg+' · '+application.status+(application.status==='Pendiente'?btn('Aprobar local','approve()'):''):'Sin solicitudes pendientes'}</article></div><div>${order?.shop?summary():''}${review}<article><h2>Actividad de la sesión</h2>${events.map(x=>'<p>'+x+'</p>').join('')||'Sin movimientos.'}${btn('Volver al cliente','show(0)','soft')}</article></div></div>`
+}
+resetDemo()
+</script></html>
